@@ -56,6 +56,7 @@ from azure.ai.ml._restclient.arm_ml_service.models import (
 )
 from azure.ai.ml._restclient.arm_ml_service.models import PendingUploadRequestDto
 from azure.ai.ml._utils._pathspec import GitWildMatchPattern, normalize_file
+from azure.ai.ml._utils._path_containment import is_external_path_allowed, validate_symlink_in_upload_root
 from azure.ai.ml._utils.utils import convert_windows_path_to_unix, retry, snake_to_camel
 from azure.ai.ml.constants._common import MAX_AUTOINCREMENT_ATTEMPTS, DefaultOpenEncoding, OrderString
 from azure.ai.ml.entities._assets.asset import Asset
@@ -212,6 +213,77 @@ def get_ignore_file(directory_path: Union[Path, str]) -> IgnoreFile:
     if git_ignore.exists():
         return git_ignore
     return IgnoreFile()
+
+
+class _MergedIgnoreFile(IgnoreFile):
+    """An ignore file that excludes a file if any of the merged ignore files excludes it."""
+
+    def __init__(self, primary: IgnoreFile, *others: IgnoreFile):
+        super().__init__(primary.path or None)
+        self._ignore_files = [primary, *others]
+
+    def exists(self) -> bool:
+        return any(ignore_file.exists() for ignore_file in self._ignore_files)
+
+    def is_file_excluded(self, file_path: Union[str, os.PathLike]) -> bool:
+        return any(ignore_file.is_file_excluded(file_path) for ignore_file in self._ignore_files)
+
+
+def get_upload_ignore_file(
+    path: Union[Path, str, os.PathLike], project_path: Optional[Union[Path, str, os.PathLike]] = None
+) -> IgnoreFile:
+    """Get the ignore file for uploading ``path``.
+
+    In addition to the ignore file in ``path`` itself, a ``.amlignore`` in the project directory (e.g. the directory
+    of the spec file) is honored when ``path`` is inside the project directory.
+
+    :param path: The (root) path to upload
+    :type path: Union[Path, str, os.PathLike]
+    :param project_path: The project directory, usually the base path of the entity
+    :type project_path: Optional[Union[Path, str, os.PathLike]]
+    :return: The ignore file to use for the upload
+    :rtype: IgnoreFile
+    """
+    ignore_file = get_ignore_file(path)
+    return merge_project_ignore_file(ignore_file, path, project_path)
+
+
+def merge_project_ignore_file(
+    ignore_file: IgnoreFile,
+    path: Union[Path, str, os.PathLike],
+    project_path: Optional[Union[Path, str, os.PathLike]] = None,
+) -> IgnoreFile:
+    """Merge ``ignore_file`` with the ``.amlignore`` of the project directory, if ``path`` is inside of it.
+
+    :param ignore_file: The ignore file found in ``path``
+    :type ignore_file: IgnoreFile
+    :param path: The (root) path to upload
+    :type path: Union[Path, str, os.PathLike]
+    :param project_path: The project directory, usually the base path of the entity
+    :type project_path: Optional[Union[Path, str, os.PathLike]]
+    :return: The merged ignore file
+    :rtype: IgnoreFile
+    """
+    if project_path is None:
+        return ignore_file
+    try:
+        root = Path(path).resolve()
+        project = Path(project_path).resolve()
+        root.relative_to(project)
+    except (OSError, ValueError):
+        return ignore_file
+    if root == project:
+        return ignore_file
+    project_ignore_file = AmlIgnoreFile(project)
+    if not project_ignore_file.exists():
+        return ignore_file
+    # if the project ignore file excludes the upload root itself (e.g. "outputs/"), the user explicitly asked to
+    # upload it. Directory-only patterns only match paths below the directory, hence the probe child path.
+    if project_ignore_file.is_file_excluded(root) or project_ignore_file.is_file_excluded(
+        root / "amlignore_upload_root_probe"
+    ):
+        return ignore_file
+    return _MergedIgnoreFile(ignore_file, project_ignore_file)
 
 
 def _validate_path(path: Union[str, os.PathLike], _type: str) -> None:
@@ -384,8 +456,10 @@ def get_upload_files_from_folder(
 ) -> List[str]:
     path = Path(path)
     upload_paths = []
+    check_links = not is_external_path_allowed()
+    resolved_root = path.resolve()
     for root, _, files in os.walk(path, followlinks=True):
-        upload_paths += list(
+        files_to_upload = list(
             traverse_directory(
                 root,
                 files,
@@ -393,6 +467,11 @@ def get_upload_files_from_folder(
                 ignore_file=ignore_file,
             )
         )
+        if check_links:
+            # local paths are resolved, so this rejects (non-ignored) links that point outside the upload root
+            for local_path, _ in files_to_upload:
+                validate_symlink_in_upload_root(local_path, resolved_root)
+        upload_paths += files_to_upload
     return upload_paths
 
 

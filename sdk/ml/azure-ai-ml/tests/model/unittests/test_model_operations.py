@@ -146,6 +146,7 @@ version: 3"""
                 show_progress=True,
                 ignore_file=None,
                 blob_uri=None,
+                project_path=model.base_path,
             )
         mock_model_operation._model_versions_operation.create_or_update.assert_called_once()
         assert "version='3'" in str(mock_model_operation._model_versions_operation.create_or_update.call_args)
@@ -414,6 +415,7 @@ path: ./model.pkl"""
                 show_progress=True,
                 ignore_file=None,
                 blob_uri=None,
+                project_path=model.base_path,
             )
 
     # def test_promote_model_from_workspace(
@@ -533,6 +535,7 @@ version: 3"""
                 show_progress=True,
                 ignore_file=None,
                 blob_uri=None,
+                project_path=model.base_path,
             )
         mock_model_operation._model_versions_operation.create_or_update.assert_called_once()
 

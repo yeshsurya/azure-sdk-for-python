@@ -21,6 +21,7 @@ from marshmallow.utils import FieldInstanceResolutionError, from_iso_datetime, r
 
 from ..._utils._arm_id_utils import AMLVersionedArmId, is_ARM_id_for_resource, parse_name_label, parse_name_version
 from ..._utils._experimental import _is_warning_cached
+from ..._utils._path_containment import LocalPathContainmentError, validate_local_path_in_spec_dir
 from ..._utils.utils import is_data_binding_expression, is_valid_node_name, load_file, load_yaml
 from ...constants._common import (
     ARM_ID_PREFIX,
@@ -157,6 +158,7 @@ class LocalPathField(fields.Str):
         if value is None:
             return
         self._resolve_path(value)
+        validate_local_path_in_spec_dir(value, self.context[BASE_PATH_CONTEXT_KEY], self.name or "path")
 
     def _serialize(self, value, attr, obj, **kwargs) -> typing.Optional[str]:
         # do not block serializing None even if required or not allow_none.
@@ -500,6 +502,9 @@ class UnionField(fields.Field):
                 return schema.deserialize(value, attr, data, **kwargs)
             except ValidationError as e:
                 errors.append(e.normalized_messages())
+            except LocalPathContainmentError:
+                # don't fall back to other fields (e.g. ArmVersionedStr would accept any string)
+                raise
             except ValidationException as e:
                 # ValidationException is explicitly raised in project code so usually easy to locate with error message
                 errors.append([str(e)])
