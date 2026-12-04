@@ -6,6 +6,10 @@
 The spec root directory is the nearest ancestor directory of the top-level spec file that contains a ``.git`` entry
 (i.e. the root of the git repository containing the spec file), or the directory of the spec file if it is not inside
 a git repository. A single spec root is used for the whole load, including nested component files.
+
+Symbolic links found when walking, hashing, copying or uploading local folders must resolve inside the folder being
+uploaded or copied, or inside the spec root captured on the entity (and propagated to code assets generated for it).
+This also applies to entities constructed in Python, which have no spec root.
 """
 
 import os
@@ -21,8 +25,14 @@ from azure.ai.ml.exceptions import ErrorCategory, ErrorTarget, ValidationErrorTy
 ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR = "AZUREML_ALLOW_EXTERNAL_ARTIFACT_PATHS"
 
 # Spec root of the top-level spec file currently being loaded. ``None`` means no spec file is being loaded (e.g.
-# entities constructed directly in Python), in which case no containment check is applied.
+# entities constructed directly in Python), in which case paths assigned to entities aren't checked. Symbolic links
+# found when walking or copying local folders are checked for all entities, see validate_symlink_in_upload_root.
 _SPEC_ROOT: ContextVar[Optional[Path]] = ContextVar("_azureml_spec_root", default=None)
+
+# Spec root of the entity whose local files are currently being walked, hashed, copied or uploaded. Symbolic links
+# found while doing so may resolve inside it in addition to the upload root. Kept separate from _SPEC_ROOT, which
+# also enables validation of paths assigned to entities (e.g. temporary folders assigned to generated code assets).
+_UPLOAD_SPEC_ROOT: ContextVar[Optional[Path]] = ContextVar("_azureml_upload_spec_root", default=None)
 
 _FILE_PREFIX = "file:"
 # URL schemes (with a network location) that the SDK passes through as remote references instead of reading locally.
@@ -93,6 +103,53 @@ def get_spec_root() -> Optional[Path]:
     if is_external_path_allowed():
         return None
     return _SPEC_ROOT.get()
+
+
+def get_captured_spec_root() -> Optional[Path]:
+    """Get the spec root of the spec file currently being loaded, to be captured on loaded entities.
+
+    Unlike :func:`get_spec_root`, the spec root is returned even if external paths are allowed, so an entity loaded
+    while the opt-in is set keeps its provenance. All checks against a captured spec root are skipped while the opt-in
+    is set.
+
+    :return: The spec root, or None if no spec file is being loaded.
+    :rtype: Optional[Path]
+    """
+    return _SPEC_ROOT.get()
+
+
+@contextmanager
+def upload_spec_root(root: Optional[Union[str, os.PathLike]]) -> Iterator[None]:
+    """Mark the spec root of the entity whose local files are walked, hashed, copied or uploaded in this context.
+
+    Symbolic links found while doing so may then resolve inside ``root`` in addition to the folder being uploaded or
+    copied. ``None`` (e.g. for entities constructed in Python) only allows the folder being uploaded or copied.
+
+    :param root: The spec root captured on the entity, see :func:`get_captured_spec_root`.
+    :type root: Optional[Union[str, os.PathLike]]
+    :return: A context manager.
+    :rtype: Iterator[None]
+    """
+    token = _UPLOAD_SPEC_ROOT.set(Path(root) if root is not None else None)
+    try:
+        yield
+    finally:
+        _UPLOAD_SPEC_ROOT.reset(token)
+
+
+def propagate_spec_root(entity: Any, spec_root: Optional[Union[str, os.PathLike]]) -> Any:
+    """Record ``spec_root`` on an entity generated for another entity (e.g. a code asset for a component's code).
+
+    :param entity: The generated entity.
+    :type entity: Any
+    :param spec_root: The spec root captured on the owning entity, if any.
+    :type spec_root: Optional[Union[str, os.PathLike]]
+    :return: ``entity``
+    :rtype: Any
+    """
+    if entity is not None and spec_root is not None:
+        entity._spec_root = Path(spec_root)  # pylint: disable=protected-access
+    return entity
 
 
 @contextmanager
@@ -346,28 +403,44 @@ def validate_job_input_path_in_spec_dir(
         validate_local_path_in_spec_dir(path_str, base_path, field_name, allow_remote=False)
 
 
-def validate_symlink_in_upload_root(path: Union[str, os.PathLike], root: Union[str, os.PathLike]) -> None:
-    """Ensure that ``path`` (possibly reached through symlinks) resolves inside the upload ``root``.
+def validate_symlink_in_upload_root(
+    path: Union[str, os.PathLike], root: Union[str, os.PathLike], *, allow_spec_root: bool = True
+) -> None:
+    """Ensure that ``path`` (possibly reached through symlinks) resolves inside the upload ``root``, or inside the
+    spec root of the entity being uploaded (see :func:`upload_spec_root`).
+
+    The check applies to all entities, including those constructed in Python, for which only ``root`` is allowed.
 
     :param path: The unresolved path found while walking the upload root. It is only resolved for the check, so the
         error message names the path inside the upload root.
     :type path: Union[str, os.PathLike]
     :param root: The resolved upload root.
     :type root: Union[str, os.PathLike]
-    :raises LocalPathContainmentError: If the resolved path is outside of ``root`` and no opt-in is set.
+    :keyword allow_spec_root: Whether the spec root of the entity being uploaded is allowed too. Set to False for
+        content that doesn't come from the spec's repository, e.g. downloaded artifacts.
+    :paramtype allow_spec_root: bool
+    :raises LocalPathContainmentError: If the resolved path is outside of all allowed directories and no opt-in is set.
     """
     if is_external_path_allowed():
         return
     resolved = _resolve(Path(path))
-    if not _is_within(resolved, Path(root)):
-        raise LocalPathContainmentError(
-            message=(
-                f"'{Path(path).as_posix()}' is, or is reached through, a symbolic link that resolves to "
-                f"'{resolved.as_posix()}', outside of upload directory '{Path(root).as_posix()}'. Remove the link or "
-                f"set the environment variable {ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR}=true to allow it."
-            ),
-            no_personal_data_message=(
-                "A symbolic link in the upload directory resolves outside of it. Set "
-                f"{ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR}=true to allow it."
-            ),
-        )
+    roots = [Path(root)]
+    spec_root = _UPLOAD_SPEC_ROOT.get() if allow_spec_root else None
+    if spec_root is not None:
+        roots.append(_resolve(spec_root))
+    if any(_is_within(resolved, allowed_root) for allowed_root in roots):
+        return
+    allowed = f"upload directory '{Path(root).as_posix()}'"
+    if spec_root is not None:
+        allowed += f" and {SPEC_ROOT_DESCRIPTION} '{roots[1].as_posix()}'"
+    raise LocalPathContainmentError(
+        message=(
+            f"'{Path(path).as_posix()}' is, or is reached through, a symbolic link that resolves to "
+            f"'{resolved.as_posix()}', outside of {allowed}. Remove the link or set the environment variable "
+            f"{ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR}=true to allow it."
+        ),
+        no_personal_data_message=(
+            "A symbolic link in the upload directory resolves outside of the allowed directories. Set "
+            f"{ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR}=true to allow it."
+        ),
+    )

@@ -21,6 +21,8 @@ from ..._utils._asset_utils import IgnoreFile
 from ..._utils._path_containment import (
     SPEC_ROOT_DESCRIPTION,
     get_spec_root,
+    propagate_spec_root,
+    upload_spec_root,
     validate_additional_include_in_spec_dir,
 )
 from ...constants._common import DefaultOpenEncoding
@@ -384,19 +386,23 @@ class InternalComponent(Component, AdditionalIncludesMixin):
             # component reuse from ml-component runs.
             # calculate snapshot id here instead of inside InternalCode to ensure that
             # snapshot id is calculated based on the built code path
-            yield InternalCode(
-                name=self._get_snapshot_id(
-                    # use absolute path in case temp folder & work dir are in different drive
-                    tmp_code_dir,
-                    # this ignore-file should be rebased to the built code path
-                    rebased_ignore_file,
-                ),
-                version="1",
-                base_path=self._base_path,
-                path=tmp_code_dir,
-                is_anonymous=True,
-                ignore_file=rebased_ignore_file,
-            )
+            component_spec_root = getattr(self, "_spec_root", None)
+            # the code is hashed on construction, so symbolic links in it may resolve inside the spec root
+            with upload_spec_root(component_spec_root):
+                code = InternalCode(
+                    name=self._get_snapshot_id(
+                        # use absolute path in case temp folder & work dir are in different drive
+                        tmp_code_dir,
+                        # this ignore-file should be rebased to the built code path
+                        rebased_ignore_file,
+                    ),
+                    version="1",
+                    base_path=self._base_path,
+                    path=tmp_code_dir,
+                    is_anonymous=True,
+                    ignore_file=rebased_ignore_file,
+                )
+            yield propagate_spec_root(code, component_spec_root)
 
     def __call__(self, *args, **kwargs) -> InternalBaseNode:
         return super(InternalComponent, self).__call__(*args, **kwargs)
