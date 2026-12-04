@@ -458,9 +458,89 @@ class TestInternalEnvironmentContainment:
 
         environment = InternalEnvironment(conda={"pip_requirements_file": "../outside/secret.txt"})
         with pytest.raises(LocalPathContainmentError):
-            environment.resolve(spec_project, allowed_root=spec_project)
+            environment.resolve(spec_project, allowed_roots=[("spec root directory", spec_project)])
+        # a None root doesn't allow everything
+        with pytest.raises(LocalPathContainmentError):
+            environment.resolve(spec_project, allowed_roots=[("spec root directory", spec_project), ("other", None)])
         # python-constructed environments keep the previous behavior
         InternalEnvironment(conda={"pip_requirements_file": "../outside/secret.txt"}).resolve(spec_project)
+
+    def test_dependency_file_in_spec_root_allowed_with_additional_includes(self, spec_project: Path) -> None:
+        (spec_project / "shared").mkdir()
+        (spec_project / "reqs").mkdir()
+        requirements = (spec_project / "reqs" / "requirements.txt").resolve()
+        requirements.write_text("numpy\n")
+        spec = _write_internal_component(
+            spec_project, f"  conda:\n    pip_requirements_file: {requirements.as_posix()}\n"
+        )
+        (spec_project / "component.additional_includes").write_text("./shared\n")
+        component = load_component(spec)
+        with component._build_code():
+            pass
+        assert component.environment.conda["conda_dependencies"]["dependencies"][1] == {"pip": ["numpy"]}
+
+    def test_dependency_file_outside_enforced_roots_rejected_on_build(self, spec_project: Path) -> None:
+        (spec_project / "shared").mkdir()
+        spec = _write_internal_component(spec_project, "  conda:\n    pip_requirements_file: requirements.txt\n")
+        (spec_project / "requirements.txt").write_text("numpy\n")
+        (spec_project / "component.additional_includes").write_text("./shared\n")
+        component = load_component(spec)
+        outside = (spec_project.parent / "outside" / "secret.txt").resolve()
+        component.environment.conda = {"pip_requirements_file": outside.as_posix()}
+        with pytest.raises(LocalPathContainmentError) as e:
+            with component._build_code():
+                pass
+        message = e.value.message
+        assert f"the spec root directory '{spec_project.resolve().as_posix()}'" in message
+        assert "the merged code directory '" in message
+        assert "outside of the spec root directory" not in message
+
+
+def _write_flow_run(project: Path, additional_include: str) -> Path:
+    flow_dir = project / "flow"
+    flow_dir.mkdir(exist_ok=True)
+    (flow_dir / "flow.dag.yaml").write_text(
+        f"inputs: {{}}\noutputs: {{}}\nnodes: []\nadditional_includes:\n  - {additional_include}\n"
+    )
+    spec = project / "run.yaml"
+    spec.write_text("$schema: https://azuremlschemas.azureedge.net/promptflow/latest/Run.schema.json\nflow: ./flow\n")
+    return spec
+
+
+@pytest.mark.unittest
+@pytest.mark.core_sdk_test
+class TestFlowAndCopyAdditionalIncludesContainment:
+    def test_flow_run_additional_include_escape_rejected(self, spec_project: Path) -> None:
+        with pytest.raises(LocalPathContainmentError, match="additional_includes"):
+            load_component(_write_flow_run(spec_project, "../../outside"))
+
+    def test_flow_run_additional_include_in_root_allowed(self, spec_project: Path) -> None:
+        component = load_component(_write_flow_run(spec_project, "../src"))
+        assert component.additional_includes == ["../src"]
+
+    def test_flow_run_additional_include_escape_opt_in(
+        self, spec_project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, "true")
+        load_component(_write_flow_run(spec_project, "../../outside"))
+
+    def test_merge_checks_include_against_captured_spec_root(self, spec_project: Path) -> None:
+        spec = spec_project / "component.yml"
+        spec.write_text(
+            "type: command\nname: c\ncommand: echo hi\ncode: ./src\nadditional_includes:\n  - ./src\n"
+            f"environment: {_ENV}\n"
+        )
+        component = load_component(spec)
+        # includes changed after loading are checked against the spec root captured on load
+        component.additional_includes = ["../outside"]
+        with pytest.raises(LocalPathContainmentError, match="additional_includes"):
+            with component._build_code():
+                pass
+
+    def test_merge_without_spec_root_unchecked(self, spec_project: Path) -> None:
+        includes = AdditionalIncludes(origin_code_value=None, base_path=spec_project, configs=["../outside"])
+        with includes.merge_local_code_and_additional_includes() as merged:
+            assert (merged / "outside" / "secret.txt").is_file()
 
 
 @pytest.mark.unittest

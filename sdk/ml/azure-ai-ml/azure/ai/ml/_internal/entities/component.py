@@ -18,7 +18,11 @@ from ..._restclient.arm_ml_service.models import ComponentVersion, ComponentVers
 from ..._schema import PathAwareSchema
 from ..._utils._arm_id_utils import parse_name_label
 from ..._utils._asset_utils import IgnoreFile
-from ..._utils._path_containment import get_spec_root, validate_additional_include_in_spec_dir
+from ..._utils._path_containment import (
+    SPEC_ROOT_DESCRIPTION,
+    get_spec_root,
+    validate_additional_include_in_spec_dir,
+)
 from ...constants._common import DefaultOpenEncoding
 from ...entities import Component
 from ...entities._assets import Code
@@ -359,12 +363,13 @@ class InternalComponent(Component, AdditionalIncludesMixin):
             # and it will be read then insert to the environment object during resolution.
             # so we need to resolve environment based on the temporary code path
             if isinstance(self.environment, InternalEnvironment):
-                # for components loaded from a spec file, dependency files must be in the merged code folder if
-                # additional includes are used, or in the spec root otherwise
-                allowed_root = getattr(self, "_spec_root", None)
-                if allowed_root is not None and additional_includes.with_includes:
-                    allowed_root = tmp_code_dir
-                self.environment.resolve(base_path=tmp_code_dir, allowed_root=allowed_root)
+                # for components loaded from a spec file, dependency files must be in the spec root, or in the
+                # merged code folder if additional includes are used. Components built in Python aren't checked.
+                spec_root = getattr(self, "_spec_root", None) or self.environment._spec_root
+                allowed_roots = [(SPEC_ROOT_DESCRIPTION, spec_root)]
+                if spec_root is not None and additional_includes.with_includes:
+                    allowed_roots.append(("merged code directory", tmp_code_dir))
+                self.environment.resolve(base_path=tmp_code_dir, allowed_roots=allowed_roots)
 
             # additional includes config file itself should be ignored
             rebased_ignore_file = ComponentIgnoreFile(
