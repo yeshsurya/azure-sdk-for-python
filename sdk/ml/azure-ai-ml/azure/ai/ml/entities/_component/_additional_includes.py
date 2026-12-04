@@ -20,6 +20,8 @@ from ..._utils._artifact_utils import ArtifactCache
 from ..._utils._asset_utils import IgnoreFile, get_upload_files_from_folder
 from ..._utils._path_containment import (
     SPEC_ROOT_DESCRIPTION,
+    propagate_spec_root,
+    upload_spec_root,
     validate_resolved_path_in_roots,
     validate_symlink_in_upload_root,
 )
@@ -198,14 +200,22 @@ class AdditionalIncludes:
         return additional_include_info_tuples
 
     @staticmethod
-    def _copy(src: Path, dst: Path, *, ignore_file: Optional[Any] = None, boundary: Optional[Path] = None) -> None:
+    def _copy(
+        src: Path,
+        dst: Path,
+        *,
+        ignore_file: Optional[Any] = None,
+        boundary: Optional[Path] = None,
+        allow_spec_root: bool = True,
+    ) -> None:
         if ignore_file and ignore_file.is_file_excluded(src):
             return
         if not src.exists():
             raise ValueError(f"Path {src} does not exist.")
         if boundary is not None:
-            # copying follows symbolic links, so make sure they don't pull in content from outside of the boundary
-            validate_symlink_in_upload_root(src, boundary)
+            # copying follows symbolic links, so make sure they don't pull in content from outside of the boundary,
+            # or the spec root of the component (see upload_spec_root) if allowed
+            validate_symlink_in_upload_root(src, boundary, allow_spec_root=allow_spec_root)
         if src.is_file():
             _general_copy(src, dst)
         if src.is_dir():
@@ -216,7 +226,11 @@ class AdditionalIncludes:
             for name in src.glob("*"):
                 if ignore_file is not None:
                     AdditionalIncludes._copy(
-                        name, dst / name.name, ignore_file=ignore_file.merge(name), boundary=boundary
+                        name,
+                        dst / name.name,
+                        ignore_file=ignore_file.merge(name),
+                        boundary=boundary,
+                        allow_spec_root=allow_spec_root,
                     )
 
     def _validate_local_include_in_spec_root(self, src_path: Path) -> None:
@@ -475,56 +489,67 @@ class AdditionalIncludes:
         tmp_folder_path = Path(tempfile.mkdtemp(), "code_with_additional_includes")
         tmp_folder_path.mkdir(parents=True, exist_ok=True)
 
-        root_ignore_file = self._copy_origin_code(tmp_folder_path)
+        # symbolic links in the code and local additional includes may resolve inside the spec root of the
+        # component, while those in artifacts must stay inside the artifact download folder
+        with upload_spec_root(getattr(self, "_spec_root", None)):
+            root_ignore_file = self._copy_origin_code(tmp_folder_path)
 
-        # resolve additional includes
-        base_path = self.base_path
-        # additional includes from artifact will be downloaded to a temp local path on calling
-        # self.includes, so no need to add specific logic for artifact
+            # resolve additional includes
+            base_path = self.base_path
+            # additional includes from artifact will be downloaded to a temp local path on calling
+            # self.includes, so no need to add specific logic for artifact
 
-        # TODO: skip ignored files defined in code when copying additional includes
-        # copy additional includes disregarding ignore files as current ignore file implementation
-        # is based on absolute path, which is not suitable for additional includes
-        artifact_local_paths = set()
-        for additional_include_local_path in self._get_resolved_additional_include_configs(
-            artifact_local_paths=artifact_local_paths
-        ):
-            src_path = Path(additional_include_local_path)
-            if not src_path.is_absolute():
-                src_path = (base_path / additional_include_local_path).resolve()
-            dst_path = (tmp_folder_path / src_path.name).resolve()
-            # content copied for an include must stay within the include itself, or within the download folder
-            # for artifacts, which may contain symbolic links
-            if additional_include_local_path in artifact_local_paths:
-                boundary = src_path.parent.resolve()
-            else:
-                boundary = src_path.resolve()
-                self._validate_local_include_in_spec_root(src_path)
+            # TODO: skip ignored files defined in code when copying additional includes
+            # copy additional includes disregarding ignore files as current ignore file implementation
+            # is based on absolute path, which is not suitable for additional includes
+            artifact_local_paths = set()
+            for additional_include_local_path in self._get_resolved_additional_include_configs(
+                artifact_local_paths=artifact_local_paths
+            ):
+                src_path = Path(additional_include_local_path)
+                if not src_path.is_absolute():
+                    src_path = (base_path / additional_include_local_path).resolve()
+                dst_path = (tmp_folder_path / src_path.name).resolve()
+                # content copied for an include must stay within the include itself, or within the download folder
+                # for artifacts, which may contain symbolic links
+                allow_spec_root = additional_include_local_path not in artifact_local_paths
+                if not allow_spec_root:
+                    boundary = src_path.parent.resolve()
+                else:
+                    boundary = src_path.resolve()
+                    self._validate_local_include_in_spec_root(src_path)
 
-            root_ignore_file.rebase(src_path.parent)
-            if self._is_folder_to_compress(src_path):
-                self._resolve_folder_to_compress(
-                    additional_include_local_path,
-                    Path(tmp_folder_path),
-                    # actual src path is without .zip suffix
-                    ignore_file=root_ignore_file.merge(src_path.parent / src_path.stem),
-                )
-                # early continue as the folder is compressed as a zip file
-                continue
+                root_ignore_file.rebase(src_path.parent)
+                if self._is_folder_to_compress(src_path):
+                    self._resolve_folder_to_compress(
+                        additional_include_local_path,
+                        Path(tmp_folder_path),
+                        # actual src path is without .zip suffix
+                        ignore_file=root_ignore_file.merge(src_path.parent / src_path.stem),
+                    )
+                    # early continue as the folder is compressed as a zip file
+                    continue
 
-            # no need to check if src_path exists as it is already validated
-            if src_path.is_file():
-                self._copy(src_path, dst_path, ignore_file=root_ignore_file, boundary=boundary)
-            elif src_path.is_dir():
-                self._copy(
-                    src_path,
-                    dst_path,
-                    # root ignore file on parent + ignore file on src_path
-                    ignore_file=root_ignore_file.merge(src_path),
-                    boundary=boundary,
-                )
-            else:
-                raise ValueError(f"Unable to find additional include {additional_include_local_path}.")
+                # no need to check if src_path exists as it is already validated
+                if src_path.is_file():
+                    self._copy(
+                        src_path,
+                        dst_path,
+                        ignore_file=root_ignore_file,
+                        boundary=boundary,
+                        allow_spec_root=allow_spec_root,
+                    )
+                elif src_path.is_dir():
+                    self._copy(
+                        src_path,
+                        dst_path,
+                        # root ignore file on parent + ignore file on src_path
+                        ignore_file=root_ignore_file.merge(src_path),
+                        boundary=boundary,
+                        allow_spec_root=allow_spec_root,
+                    )
+                else:
+                    raise ValueError(f"Unable to find additional include {additional_include_local_path}.")
         try:
             yield tmp_folder_path.absolute()
 
@@ -587,8 +612,12 @@ class AdditionalIncludesMixin(ComponentCodeMixin):
             if tmp_code_dir is None:
                 yield None
             else:
-                yield Code(
-                    base_path=self._get_base_path_for_code(),
-                    path=tmp_code_dir,
-                    ignore_file=ComponentIgnoreFile(tmp_code_dir),
-                )
+                spec_root = getattr(self, "_spec_root", None)
+                # the code is hashed on construction, so symbolic links in it may resolve inside the spec root
+                with upload_spec_root(spec_root):
+                    code = Code(
+                        base_path=self._get_base_path_for_code(),
+                        path=tmp_code_dir,
+                        ignore_file=ComponentIgnoreFile(tmp_code_dir),
+                    )
+                yield propagate_spec_root(code, spec_root)

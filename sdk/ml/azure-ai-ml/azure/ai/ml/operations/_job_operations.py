@@ -43,7 +43,11 @@ from azure.ai.ml._scope_dependent_operations import (
 from azure.ai.ml._telemetry import ActivityType, monitor_with_activity, monitor_with_telemetry_mixin
 from azure.ai.ml._utils._http_utils import HttpPipeline
 from azure.ai.ml._utils._logger_utils import OpsLogger
-from azure.ai.ml._utils._path_containment import validate_resolved_path_in_spec_root
+from azure.ai.ml._utils._path_containment import (
+    propagate_spec_root,
+    upload_spec_root,
+    validate_resolved_path_in_spec_root,
+)
 from azure.ai.ml._utils.utils import (
     create_requests_pipeline_with_retry,
     download_text_from_url,
@@ -1616,13 +1620,14 @@ class JobOperations(_ScopeDependentOperations):
                     )
                 # absolute local path
                 validate_resolved_path_in_spec_root(entry.path, spec_root, "inputs.path")  # type: ignore
-                entry.path = _upload_and_generate_remote_uri(
-                    self._operation_scope,
-                    self._datastore_operations,
-                    entry.path,
-                    datastore_name=datastore_name,
-                    show_progress=self._show_progress,
-                )
+                with upload_spec_root(spec_root):
+                    entry.path = _upload_and_generate_remote_uri(
+                        self._operation_scope,
+                        self._datastore_operations,
+                        entry.path,
+                        datastore_name=datastore_name,
+                        show_progress=self._show_progress,
+                    )
                 # TODO : Move this part to a common place
                 if entry.type == AssetTypes.URI_FOLDER and entry.path and not entry.path.endswith("/"):
                     entry.path = entry.path + "/"
@@ -1641,13 +1646,14 @@ class JobOperations(_ScopeDependentOperations):
                 # Pick solution 1 for now as defining input path in the script to submit is a more common scenario.
                 local_path = Path(base_path or Path.cwd(), entry.path).resolve()  # type: ignore
                 validate_resolved_path_in_spec_root(local_path, spec_root, "inputs.path")
-                entry.path = _upload_and_generate_remote_uri(
-                    self._operation_scope,
-                    self._datastore_operations,
-                    local_path,
-                    datastore_name=datastore_name,
-                    show_progress=self._show_progress,
-                )
+                with upload_spec_root(spec_root):
+                    entry.path = _upload_and_generate_remote_uri(
+                        self._operation_scope,
+                        self._datastore_operations,
+                        local_path,
+                        datastore_name=datastore_name,
+                        show_progress=self._show_progress,
+                    )
                 # TODO : Move this part to a common place
                 if entry.type == AssetTypes.URI_FOLDER and entry.path and not entry.path.endswith("/"):
                     entry.path = entry.path + "/"
@@ -1750,12 +1756,29 @@ class JobOperations(_ScopeDependentOperations):
 
         if job.code is not None and not is_ARM_id_for_resource(job.code, AzureMLResourceType.CODE):
             job.code = resolver(  # type: ignore
-                Code(base_path=job._base_path, path=job.code),
+                self._build_code_for_job(job, job.code),
                 azureml_type=AzureMLResourceType.CODE,
             )
         job.environment = resolver(job.environment, azureml_type=AzureMLResourceType.ENVIRONMENT)
         job.compute = self._resolve_compute_id(resolver, job.compute)
         return job
+
+    @staticmethod
+    def _build_code_for_job(job: Job, code_path: Any) -> Code:
+        """Build a code asset for the local code of a job, keeping the spec root captured on the job.
+
+        :param job: The job
+        :type job: Job
+        :param code_path: The code path of the job
+        :type code_path: Any
+        :return: The code asset
+        :rtype: Code
+        """
+        spec_root = getattr(job, "_spec_root", None)
+        # the code is hashed on construction, so symbolic links in it may resolve inside the job's spec root
+        with upload_spec_root(spec_root):
+            code = Code(base_path=job._base_path, path=code_path)
+        return propagate_spec_root(code, spec_root)
 
     def _resolve_arm_id_for_spark_job(self, job: Spark, resolver: _AssetResolver) -> Spark:
         """Resolve arm_id for SparkJob.
@@ -1778,7 +1801,7 @@ class JobOperations(_ScopeDependentOperations):
 
         if job.code is not None and not is_ARM_id_for_resource(job.code, AzureMLResourceType.CODE):
             job.code = resolver(  # type: ignore
-                Code(base_path=job._base_path, path=job.code),
+                self._build_code_for_job(job, job.code),
                 azureml_type=AzureMLResourceType.CODE,
             )
         job.environment = resolver(job.environment, azureml_type=AzureMLResourceType.ENVIRONMENT)
@@ -1815,7 +1838,7 @@ class JobOperations(_ScopeDependentOperations):
         """
         if job.code is not None and not is_ARM_id_for_resource(job.code, AzureMLResourceType.CODE):  # type: ignore
             job.code = resolver(  # type: ignore
-                Code(base_path=job._base_path, path=job.code),  # type: ignore
+                self._build_code_for_job(job, job.code),  # type: ignore
                 azureml_type=AzureMLResourceType.CODE,
             )
         job.environment = resolver(job.environment, azureml_type=AzureMLResourceType.ENVIRONMENT)  # type: ignore
@@ -1838,7 +1861,7 @@ class JobOperations(_ScopeDependentOperations):
             and not is_ARM_id_for_resource(job.trial.code, AzureMLResourceType.CODE)
         ):
             job.trial.code = resolver(  # type: ignore[assignment]
-                Code(base_path=job._base_path, path=job.trial.code),
+                self._build_code_for_job(job, job.trial.code),
                 azureml_type=AzureMLResourceType.CODE,
             )
         if (

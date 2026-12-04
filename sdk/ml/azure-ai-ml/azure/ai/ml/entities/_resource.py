@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import IO, Any, AnyStr, Dict, List, Optional, Tuple, Union, cast
 
 from azure.ai.ml._telemetry.logging_handler import in_jupyter_notebook
-from azure.ai.ml._utils._path_containment import get_spec_root
+from azure.ai.ml._utils._path_containment import get_captured_spec_root
 from azure.ai.ml._utils.utils import dump_yaml
 
 from ..constants._common import BASE_PATH_CONTEXT_KEY
@@ -59,7 +59,7 @@ class Resource(abc.ABC):
         self.__source_path: Union[str, PathLike] = kwargs.pop("source_path", "")
         self._base_path = kwargs.pop(BASE_PATH_CONTEXT_KEY, None) or os.getcwd()  # base path should never be None
         self._creation_context: Optional[SystemData] = kwargs.pop("creation_context", None)
-        spec_root = get_spec_root()
+        spec_root = get_captured_spec_root()
         if spec_root is not None:
             # entity is loaded from a spec file, local paths it references are checked against this root when they
             # are uploaded. Read with getattr(entity, "_spec_root", None).

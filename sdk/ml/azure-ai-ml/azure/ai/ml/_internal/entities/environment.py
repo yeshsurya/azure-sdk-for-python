@@ -8,7 +8,7 @@ from typing import Dict, Optional, Sequence, Tuple, Union
 
 from ..._utils._path_containment import (
     SPEC_ROOT_DESCRIPTION,
-    get_spec_root,
+    get_captured_spec_root,
     validate_local_path_in_spec_dir,
     validate_resolved_path_in_roots,
 )
@@ -46,7 +46,7 @@ class InternalEnvironment:
         self.python = python
         self._docker_file_resolved = False
         # set if the environment is loaded from a spec file, dependency files are only read from inside of it
-        self._spec_root = get_spec_root()
+        self._spec_root = get_captured_spec_root()
 
     @staticmethod
     def _parse_file_path(value: str) -> str:
