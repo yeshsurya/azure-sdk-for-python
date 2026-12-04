@@ -21,7 +21,7 @@ from azure.ai.ml._restclient.arm_ml_service.models import (
 )
 from azure.ai.ml._schema import EnvironmentSchema
 from azure.ai.ml._utils._arm_id_utils import AMLVersionedArmId
-from azure.ai.ml._utils._asset_utils import get_object_hash, get_upload_ignore_file
+from azure.ai.ml._utils._asset_utils import get_ignore_file, get_object_hash
 from azure.ai.ml._utils._path_containment import validate_local_path_in_spec_dir
 from azure.ai.ml._utils.utils import dump_yaml, is_url, load_file, load_yaml
 from azure.ai.ml.constants._common import ANONYMOUS_ENV_NAME, BASE_PATH_CONTEXT_KEY, PARAMS_OVERRIDE_KEY, ArmConstants
@@ -200,7 +200,7 @@ class Environment(Asset, LocalizableMixin):
 
         if self._is_anonymous:
             if self.path:
-                self._ignore_file = get_upload_ignore_file(path, self.base_path)
+                self._ignore_file = get_ignore_file(path)
                 self._upload_hash = get_object_hash(path, self._ignore_file)
                 self._generate_anonymous_name_version(source="build")
             elif self.image:

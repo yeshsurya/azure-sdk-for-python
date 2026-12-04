@@ -1027,8 +1027,9 @@ def skip_sleep_in_lro_polling():
 
 
 def pytest_configure(config):
-    # Shared test configs reference paths outside of the repository (e.g. job inputs like ../../../data that are
-    # never uploaded in unit tests), so allow local paths outside of the spec root.
+    # Some shared test configs reference local paths outside of the spec root (e.g. automl pipeline datasets under
+    # ../../automl_job, or additional_includes fixtures copied to a temp dir away from their sibling assets), so
+    # allow local paths outside of the spec root.
     # This is also needed at collection time, as some tests load specs in parametrize. Tests for the path
     # containment validation remove this opt-in explicitly.
     os.environ["AZUREML_ALLOW_EXTERNAL_ARTIFACT_PATHS"] = "true"

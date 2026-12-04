@@ -14,7 +14,7 @@ from azure.ai.ml._restclient.arm_ml_service.models import (
 )
 from azure.ai.ml._schema import ModelSchema
 from azure.ai.ml._utils._arm_id_utils import AMLNamedArmId, AMLVersionedArmId
-from azure.ai.ml._utils._asset_utils import get_object_hash, get_upload_ignore_file
+from azure.ai.ml._utils._asset_utils import get_ignore_file, get_object_hash
 from azure.ai.ml.constants._common import (
     BASE_PATH_CONTEXT_KEY,
     LONG_URI_FORMAT,
@@ -122,7 +122,7 @@ class Model(Artifact):  # pylint: disable=too-many-instance-attributes
                 for item in allowed_deployment_templates
             ]
         if self._is_anonymous and self.path:
-            _ignore_file = get_upload_ignore_file(self.path, self.base_path)
+            _ignore_file = get_ignore_file(self.path)
             _upload_hash = get_object_hash(self.path, _ignore_file)
             self.name = get_sha256_string(_upload_hash)
 

@@ -12,12 +12,7 @@ from azure.ai.ml._restclient.arm_ml_service.models import (
 )
 from azure.ai.ml._schema import CodeAssetSchema
 from azure.ai.ml._utils._arm_id_utils import AMLVersionedArmId
-from azure.ai.ml._utils._asset_utils import (
-    IgnoreFile,
-    get_content_hash,
-    get_content_hash_version,
-    get_upload_ignore_file,
-)
+from azure.ai.ml._utils._asset_utils import IgnoreFile, get_content_hash, get_content_hash_version, get_ignore_file
 from azure.ai.ml.constants._common import BASE_PATH_CONTEXT_KEY, PARAMS_OVERRIDE_KEY, ArmConstants
 from azure.ai.ml.entities._assets import Artifact
 from azure.ai.ml.entities._system_data import SystemData
@@ -72,9 +67,7 @@ class Code(Artifact):
         self._arm_type = ArmConstants.CODE_VERSION_TYPE
         if self.path and os.path.isabs(self.path):
             # Only calculate hash for local files
-            self._ignore_file = (
-                get_upload_ignore_file(self.path, self.base_path) if ignore_file is None else ignore_file
-            )
+            self._ignore_file = get_ignore_file(self.path) if ignore_file is None else ignore_file
             self._hash_sha256 = get_content_hash(self.path, self._ignore_file)
 
     @classmethod

@@ -19,7 +19,6 @@ from azure.ai.ml._utils._asset_utils import (
     get_ignore_file,
     get_object_hash,
     get_upload_files_from_folder,
-    get_upload_ignore_file,
 )
 from azure.ai.ml._utils._path_containment import ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, LocalPathContainmentError
 from azure.ai.ml._utils.utils import convert_windows_path_to_unix
@@ -328,26 +327,6 @@ class TestAssetUtils:
             pytest.skip("symlinks are not supported in this environment")
         remote_paths = sorted(remote for _, remote in get_upload_files_from_folder(tmp_path))
         assert remote_paths == ["link.txt", "target.txt"]
-
-    def test_project_amlignore_honored(self, tmp_path: Path) -> None:
-        project = tmp_path / "project"
-        src = project / "src"
-        src.mkdir(parents=True)
-        (src / "main.py").write_text("print('hi')")
-        (src / "secret.env").write_text("secret")
-        (project / ".amlignore").write_text("src/secret.env\n")
-
-        # the ignore file of the upload root alone doesn't exclude the file
-        assert len(get_upload_files_from_folder(src, ignore_file=get_ignore_file(src))) == 2
-
-        ignore_file = get_upload_ignore_file(src, project)
-        remote_paths = [remote for _, remote in get_upload_files_from_folder(src, ignore_file=ignore_file)]
-        assert remote_paths == ["main.py"]
-
-        # if the project ignore file excludes the upload root itself, it isn't applied
-        (project / ".amlignore").write_text("src/\n")
-        ignore_file = get_upload_ignore_file(src, project)
-        assert len(get_upload_files_from_folder(src, ignore_file=ignore_file)) == 2
 
     def test_amlignore_prunes_excluded_symlinked_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, raising=False)
