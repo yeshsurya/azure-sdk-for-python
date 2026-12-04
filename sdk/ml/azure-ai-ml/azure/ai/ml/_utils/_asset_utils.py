@@ -175,6 +175,24 @@ class IgnoreFile(object):
 
         return matched
 
+    def _is_dir_wholly_excluded(self, dir_path: Union[str, os.PathLike]) -> bool:
+        """Checks if everything below the given directory is excluded, so the directory doesn't need to be walked.
+
+        :param dir_path: Directory path to be checked against ignore file specifications
+        :type dir_path: Union[str, os.PathLike]
+        :return: True if the directory is excluded and no negation pattern can re-include files below it
+        :rtype: bool
+        """
+        if self._path_spec is None:
+            self._path_spec = self._create_pathspec()
+        if not self._path_spec or any(pattern.include is False for pattern in self._path_spec):
+            return False
+        rel_path = self._get_rel_path(dir_path)
+        if rel_path is None:
+            return False
+        norm_dir = normalize_file(rel_path).rstrip("/") + "/"
+        return any(pattern.include and pattern.match_file(norm_dir) is not None for pattern in self._path_spec)
+
     @property
     def path(self) -> Union[Path, str]:
         return self._path
@@ -227,6 +245,9 @@ class _MergedIgnoreFile(IgnoreFile):
 
     def is_file_excluded(self, file_path: Union[str, os.PathLike]) -> bool:
         return any(ignore_file.is_file_excluded(file_path) for ignore_file in self._ignore_files)
+
+    def _is_dir_wholly_excluded(self, dir_path: Union[str, os.PathLike]) -> bool:
+        return any(_is_dir_wholly_excluded(ignore_file, dir_path) for ignore_file in self._ignore_files)
 
 
 def get_upload_ignore_file(
@@ -448,6 +469,11 @@ def get_content_hash(path: Union[str, os.PathLike], ignore_file: IgnoreFile = Ig
     return None
 
 
+def _is_dir_wholly_excluded(ignore_file: IgnoreFile, dir_path: Union[str, os.PathLike]) -> bool:
+    check = getattr(ignore_file, "_is_dir_wholly_excluded", None)
+    return bool(check(dir_path)) if callable(check) else False
+
+
 def get_upload_files_from_folder(
     path: Union[str, os.PathLike],
     *,
@@ -458,7 +484,12 @@ def get_upload_files_from_folder(
     upload_paths = []
     check_links = not is_external_path_allowed()
     resolved_root = path.resolve()
-    for root, _, files in os.walk(path, followlinks=True):
+    for root, dirs, files in os.walk(path, followlinks=True):
+        # apply the ignore file to the lexical paths (i.e. before following symbolic links) first, so an ignored link
+        # is neither walked nor rejected for pointing outside of the upload root
+        lexical_root = resolved_root / Path(root).relative_to(path)
+        dirs[:] = [d for d in dirs if not _is_dir_wholly_excluded(ignore_file, lexical_root / d)]
+        files = [f for f in files if not ignore_file.is_file_excluded((lexical_root / f).as_posix())]
         files_to_upload = list(
             traverse_directory(
                 root,

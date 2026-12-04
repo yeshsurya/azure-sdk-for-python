@@ -18,6 +18,7 @@ from ..._restclient.arm_ml_service.models import ComponentVersion, ComponentVers
 from ..._schema import PathAwareSchema
 from ..._utils._arm_id_utils import parse_name_label
 from ..._utils._asset_utils import IgnoreFile
+from ..._utils._path_containment import get_spec_root, validate_additional_include_in_spec_dir
 from ...constants._common import DefaultOpenEncoding
 from ...entities import Component
 from ...entities._assets import Code
@@ -143,6 +144,7 @@ class InternalComponent(Component, AdditionalIncludesMixin):
         self.launcher = launcher
         self.datatransfer = datatransfer
         self.aether = aether
+        self._validate_additional_include_configs_in_spec_root()
 
     @classmethod
     def _build_io(cls, io_dict: Union[Dict, Input, Output], is_input: bool):
@@ -194,6 +196,14 @@ class InternalComponent(Component, AdditionalIncludesMixin):
                     pass
                 return [line.strip() for line in file_content.splitlines(keepends=False) if len(line.strip()) > 0]
         return []
+
+    def _validate_additional_include_configs_in_spec_root(self) -> None:
+        """Validate local paths in the additional includes file while loading the component from a spec file."""
+        if get_spec_root() is None or not self._source_path:
+            return
+        yaml_path = Path(self._source_path)
+        for config in self._read_additional_include_configs(yaml_path):
+            validate_additional_include_in_spec_dir(config, yaml_path.parent)
 
     @classmethod
     def _get_additional_includes_field_name(cls) -> str:

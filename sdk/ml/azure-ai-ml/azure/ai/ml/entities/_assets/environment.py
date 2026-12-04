@@ -192,7 +192,7 @@ class Environment(Asset, LocalizableMixin):
             self._translated_conda_file = dump_yaml(self.conda_file, sort_keys=True)  # service needs str representation
 
         if self.build and self.build.path and not is_url(self.build.path):
-            validate_local_path_in_spec_dir(self.build.path, self.base_path, "build.path")
+            validate_local_path_in_spec_dir(self.build.path, self.base_path, "build.path", allow_remote=False)
             path = Path(self.build.path)
             if not path.is_absolute():
                 path = Path(self.base_path, path).resolve()
@@ -226,7 +226,7 @@ class Environment(Asset, LocalizableMixin):
         :return: None
         """
         if not isinstance(value, Dict):
-            validate_local_path_in_spec_dir(value, self.base_path, "conda_file")
+            validate_local_path_in_spec_dir(value, self.base_path, "conda_file", allow_remote=False)
             value = _deserialize(self.base_path, value, is_conda=True)
         self._conda_file = value
 
