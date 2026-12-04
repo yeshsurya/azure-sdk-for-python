@@ -18,7 +18,11 @@ from azure.ai.ml.entities._validation import MutableValidationResult, Validation
 
 from ..._utils._artifact_utils import ArtifactCache
 from ..._utils._asset_utils import IgnoreFile, get_upload_files_from_folder
-from ..._utils._path_containment import validate_symlink_in_upload_root
+from ..._utils._path_containment import (
+    SPEC_ROOT_DESCRIPTION,
+    validate_resolved_path_in_roots,
+    validate_symlink_in_upload_root,
+)
 from ..._utils.utils import is_concurrent_component_registration_enabled, is_private_preview_enabled
 from ...entities._util import _general_copy
 from .._assets import Code
@@ -36,6 +40,9 @@ class AdditionalIncludes:
     :paramtype base_path: Path
     :keyword configs: The additional include configs.
     :paramtype configs: List[Union[str, dict]]
+    :keyword spec_root: The spec root captured when the component was loaded from a spec file. If provided, local
+        additional includes must resolve inside it when they are copied.
+    :paramtype spec_root: Optional[Path]
     """
 
     def __init__(
@@ -44,10 +51,12 @@ class AdditionalIncludes:
         origin_code_value: Optional[str],
         base_path: Path,
         configs: Optional[List[Union[str, dict]]] = None,
+        spec_root: Optional[Path] = None,
     ) -> None:
         self._base_path = base_path
         self._origin_code_value = origin_code_value
         self._origin_configs = configs
+        self._spec_root = spec_root
 
     @property
     def origin_configs(self) -> List:
@@ -209,6 +218,22 @@ class AdditionalIncludes:
                     AdditionalIncludes._copy(
                         name, dst / name.name, ignore_file=ignore_file.merge(name), boundary=boundary
                     )
+
+    def _validate_local_include_in_spec_root(self, src_path: Path) -> None:
+        """Ensure a local include resolves inside the spec root captured when the component was loaded.
+
+        :param src_path: The local include path.
+        :type src_path: Path
+        """
+        # subclasses (e.g. in mldesigner) may not call __init__ of this class
+        spec_root = getattr(self, "_spec_root", None)
+        if spec_root is None:
+            return
+        roots = [(SPEC_ROOT_DESCRIPTION, spec_root)]
+        validate_resolved_path_in_roots(src_path, roots, "additional_includes")
+        if self._is_folder_to_compress(src_path):
+            # the folder without the .zip suffix is what will be compressed and copied
+            validate_resolved_path_in_roots(src_path.parent / src_path.stem, roots, "additional_includes")
 
     @staticmethod
     def _is_folder_to_compress(path: Path) -> bool:
@@ -474,6 +499,7 @@ class AdditionalIncludes:
                 boundary = src_path.parent.resolve()
             else:
                 boundary = src_path.resolve()
+                self._validate_local_include_in_spec_root(src_path)
 
             root_ignore_file.rebase(src_path.parent)
             if self._is_folder_to_compress(src_path):
@@ -543,6 +569,7 @@ class AdditionalIncludesMixin(ComponentCodeMixin):
             base_path=self._get_base_path_for_code(),
             configs=self._get_all_additional_includes_configs(),
             origin_code_value=self._get_origin_code_in_str(),
+            spec_root=getattr(self, "_spec_root", None),
         )
 
     @contextmanager

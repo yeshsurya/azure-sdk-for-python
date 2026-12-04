@@ -411,11 +411,12 @@ def get_upload_files_from_folder(
     check_links = not is_external_path_allowed()
     resolved_root = path.resolve()
     for root, dirs, files in os.walk(path, followlinks=True):
-        # apply the ignore file to the lexical paths (i.e. before following symbolic links) first, so an ignored link
-        # is neither walked nor rejected for pointing outside of the upload root
-        lexical_root = resolved_root / Path(root).relative_to(path)
-        dirs[:] = [d for d in dirs if not _is_dir_wholly_excluded(ignore_file, lexical_root / d)]
-        files = [f for f in files if not ignore_file.is_file_excluded((lexical_root / f).as_posix())]
+        if check_links:
+            # apply the ignore file to the lexical paths (i.e. before following symbolic links) first, so an ignored
+            # link is neither walked nor rejected for pointing outside of the upload root
+            lexical_root = resolved_root / Path(root).relative_to(path)
+            dirs[:] = [d for d in dirs if not _is_dir_wholly_excluded(ignore_file, lexical_root / d)]
+            files = [f for f in files if not ignore_file.is_file_excluded((lexical_root / f).as_posix())]
         files_to_upload = list(
             traverse_directory(
                 root,
@@ -425,9 +426,10 @@ def get_upload_files_from_folder(
             )
         )
         if check_links:
-            # local paths are resolved, so this rejects (non-ignored) links that point outside the upload root
-            for local_path, _ in files_to_upload:
-                validate_symlink_in_upload_root(local_path, resolved_root)
+            # check the unresolved walk path (so the error names the path inside the upload root), which rejects
+            # (non-ignored) links that point outside the upload root
+            for _, remote_path in files_to_upload:
+                validate_symlink_in_upload_root(Path(root, Path(remote_path).name), resolved_root)
         upload_paths += files_to_upload
     return upload_paths
 

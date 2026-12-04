@@ -15,6 +15,7 @@ from azure.ai.ml._utils._asset_utils import (
     _check_or_modify_auto_delete_setting,
     _validate_auto_delete_setting_in_data_output,
     _validate_workspace_managed_datastore,
+    get_content_hash,
     get_directory_size,
     get_ignore_file,
     get_object_hash,
@@ -315,7 +316,7 @@ class TestAssetUtils:
     ) -> None:
         monkeypatch.delenv(ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, raising=False)
         with create_test_case() as test_case:
-            with pytest.raises(LocalPathContainmentError, match="outside of the upload directory"):
+            with pytest.raises(LocalPathContainmentError, match="outside of upload directory"):
                 get_upload_files_from_folder(test_case.link_folder)
 
     def test_symlink_inside_upload_root_allowed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -353,6 +354,47 @@ class TestAssetUtils:
         (src / ".amlignore").write_text("")
         with pytest.raises(LocalPathContainmentError):
             get_upload_files_from_folder(src, ignore_file=get_ignore_file(src))
+
+    def test_symlink_error_names_path_inside_upload_root(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, raising=False)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("secret")
+        src = tmp_path / "src"
+        src.mkdir()
+        try:
+            os.symlink(outside, src / "data", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not supported in this environment")
+        with pytest.raises(LocalPathContainmentError) as e:
+            get_upload_files_from_folder(src)
+        message = e.value.message
+        assert f"'{(src / 'data' / 'secret.txt').as_posix()}' is, or is reached through, a symbolic link" in message
+        assert f"resolves to '{(outside / 'secret.txt').resolve().as_posix()}'" in message
+
+    def test_opt_in_keeps_ignored_symlinked_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """With the opt-in, ignore rules are only matched against resolved paths, as before the containment checks."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "big.csv").write_text("1,2")
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "main.py").write_text("print('hi')")
+        (src / ".gitignore").write_text("data/\n")
+        try:
+            os.symlink(outside, src / "data", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not supported in this environment")
+
+        monkeypatch.setenv(ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, "true")
+        remote_paths = sorted(r for _, r in get_upload_files_from_folder(src, ignore_file=get_ignore_file(src)))
+        assert remote_paths == [".gitignore", "data/big.csv", "main.py"]
+        opt_in_hash = get_content_hash(src, get_ignore_file(src))
+
+        monkeypatch.delenv(ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR)
+        remote_paths = sorted(r for _, r in get_upload_files_from_folder(src, ignore_file=get_ignore_file(src)))
+        assert remote_paths == [".gitignore", "main.py"]
+        assert get_content_hash(src, get_ignore_file(src)) != opt_in_hash
 
     def test_directory_size_with_ignore_file(self, storage_test_directory: str, amlignore_file: AmlIgnoreFile) -> None:
         base_size = get_directory_size(storage_test_directory)

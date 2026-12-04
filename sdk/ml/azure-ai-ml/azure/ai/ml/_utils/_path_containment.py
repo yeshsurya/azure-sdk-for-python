@@ -13,7 +13,7 @@ import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Iterator, Optional, Union
+from typing import Any, Iterator, Optional, Sequence, Tuple, Union
 from urllib.parse import urlparse
 
 from azure.ai.ml.exceptions import ErrorCategory, ErrorTarget, ValidationErrorType, ValidationException
@@ -169,6 +169,51 @@ def _check_in_root(value: str, base_path: Optional[Union[str, os.PathLike]], roo
         _raise_outside_root(field_name, resolved, root)
 
 
+SPEC_ROOT_DESCRIPTION = "spec root directory"
+
+
+def validate_resolved_path_in_roots(
+    path: Union[str, os.PathLike],
+    allowed_roots: Sequence[Tuple[str, Optional[Union[str, os.PathLike]]]],
+    field_name: str,
+) -> None:
+    """Ensure a local path that is about to be read or uploaded resolves inside at least one of the allowed roots.
+
+    Roots that are None are ignored rather than treated as allowing everything. No-op when all roots are None (e.g.
+    the entity wasn't loaded from a spec file) or the opt-in environment variable is set.
+
+    :param path: The local path, relative paths are resolved against the current working directory.
+    :type path: Union[str, os.PathLike]
+    :param allowed_roots: Pairs of (description used in the error message, root directory).
+    :type allowed_roots: Sequence[Tuple[str, Optional[Union[str, os.PathLike]]]]
+    :param field_name: The name of the field, used in the error message.
+    :type field_name: str
+    :raises LocalPathContainmentError: If the resolved path is outside of all allowed roots.
+    """
+    if is_external_path_allowed():
+        return
+    roots = [(description, _resolve(Path(root))) for description, root in allowed_roots if root is not None]
+    if not roots:
+        return
+    resolved = _resolve(Path(path))
+    if any(_is_within(resolved, root) for _, root in roots):
+        return
+    if len(roots) == 1 and roots[0][0] == SPEC_ROOT_DESCRIPTION:
+        _raise_outside_root(field_name, resolved, roots[0][1])
+    allowed = ", ".join(f"the {description} '{root.as_posix()}'" for description, root in roots)
+    raise LocalPathContainmentError(
+        message=(
+            f"Local path for '{field_name}' resolves to '{resolved.as_posix()}', which is not within any of the "
+            f"allowed directories: {allowed}. To allow external paths, set the environment variable "
+            f"{ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR}=true."
+        ),
+        no_personal_data_message=(
+            f"Local path for '{field_name}' resolves outside of the allowed directories. Set "
+            f"{ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR}=true to allow external paths."
+        ),
+    )
+
+
 def validate_resolved_path_in_spec_root(
     path: Union[str, os.PathLike], spec_root: Optional[Union[str, os.PathLike]], field_name: str
 ) -> None:
@@ -185,12 +230,7 @@ def validate_resolved_path_in_spec_root(
     :type field_name: str
     :raises LocalPathContainmentError: If the resolved path is outside of ``spec_root``.
     """
-    if spec_root is None or is_external_path_allowed():
-        return
-    resolved = _resolve(Path(path))
-    resolved_root = _resolve(Path(spec_root))
-    if not _is_within(resolved, resolved_root):
-        _raise_outside_root(field_name, resolved, resolved_root)
+    validate_resolved_path_in_roots(path, [(SPEC_ROOT_DESCRIPTION, spec_root)], field_name)
 
 
 def validate_local_path_in_spec_dir(
@@ -309,7 +349,8 @@ def validate_job_input_path_in_spec_dir(
 def validate_symlink_in_upload_root(path: Union[str, os.PathLike], root: Union[str, os.PathLike]) -> None:
     """Ensure that ``path`` (possibly reached through symlinks) resolves inside the upload ``root``.
 
-    :param path: The path found while walking the upload root.
+    :param path: The unresolved path found while walking the upload root. It is only resolved for the check, so the
+        error message names the path inside the upload root.
     :type path: Union[str, os.PathLike]
     :param root: The resolved upload root.
     :type root: Union[str, os.PathLike]
@@ -321,9 +362,9 @@ def validate_symlink_in_upload_root(path: Union[str, os.PathLike], root: Union[s
     if not _is_within(resolved, Path(root)):
         raise LocalPathContainmentError(
             message=(
-                f"'{Path(path).as_posix()}' is a symbolic link that resolves to '{resolved.as_posix()}', which is "
-                f"outside of the upload directory '{Path(root).as_posix()}'. Remove the link or set the environment "
-                f"variable {ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR}=true to allow it."
+                f"'{Path(path).as_posix()}' is, or is reached through, a symbolic link that resolves to "
+                f"'{resolved.as_posix()}', outside of upload directory '{Path(root).as_posix()}'. Remove the link or "
+                f"set the environment variable {ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR}=true to allow it."
             ),
             no_personal_data_message=(
                 "A symbolic link in the upload directory resolves outside of it. Set "
