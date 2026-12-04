@@ -297,6 +297,38 @@ class TestAdditionalIncludesCopyBoundary:
                 pass
 
 
+@pytest.fixture
+def sibling_link_project(spec_project: Path) -> Path:
+    """``src/util.py`` links to ``shared/util.py``, a sibling of ``src`` inside the spec root."""
+    shared = spec_project / "shared"
+    shared.mkdir()
+    (shared / "util.py").write_text("x = 1")
+    _symlink_or_skip(shared / "util.py", spec_project / "src" / "util.py")
+    return spec_project
+
+
+@pytest.mark.unittest
+@pytest.mark.core_sdk_test
+class TestCodeHashSymlinkRoot:
+    def test_load_code_accepts_in_repo_sibling_symlink(self, sibling_link_project: Path) -> None:
+        code = load_code(_write_code_spec(sibling_link_project, "./src"))
+        assert code._hash_sha256
+
+    def test_load_code_rejects_out_of_repo_symlink(self, spec_project: Path) -> None:
+        _symlink_or_skip(spec_project.parent / "outside" / "secret.txt", spec_project / "src" / "leak.txt")
+        with pytest.raises(LocalPathContainmentError):
+            load_code(_write_code_spec(spec_project, "./src"))
+
+    def test_python_built_code_rejects_sibling_symlink(self, sibling_link_project: Path) -> None:
+        with pytest.raises(LocalPathContainmentError):
+            Code(name="my-code", path=str(sibling_link_project / "src"))
+
+    def test_python_built_code_keeps_outer_upload_spec_root(self, sibling_link_project: Path) -> None:
+        with upload_spec_root(sibling_link_project):
+            code = Code(name="my-code", path=str(sibling_link_project / "src"))
+        assert code._hash_sha256
+
+
 _ENV = "azureml:AzureML-sklearn-1.0-ubuntu20.04-py38-cpu:1"
 
 
