@@ -19,7 +19,9 @@ from azure.ai.ml._utils._asset_utils import (
     get_ignore_file,
     get_object_hash,
     get_upload_files_from_folder,
+    get_upload_ignore_file,
 )
+from azure.ai.ml._utils._path_containment import ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, LocalPathContainmentError
 from azure.ai.ml._utils.utils import convert_windows_path_to_unix
 from azure.ai.ml.constants._common import AutoDeleteCondition
 from azure.ai.ml.entities._assets.auto_delete_setting import AutoDeleteSetting
@@ -275,11 +277,15 @@ class TestAssetUtils:
             pytest.param(SymbolLinkTestCase.relative_intermediate_folder, id="relative_intermediate_folder"),
         ],
     )
-    def test_symlink_upload_paths(self, create_test_case: Callable[[], SymbolLinkTestCase]) -> None:
+    def test_symlink_upload_paths(
+        self, create_test_case: Callable[[], SymbolLinkTestCase], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Confirm that symlink name is preserved for upload to storage, but that target file's path is uploaded
 
         e.g given a file ./dir/foo/bar.txt with a symlink ./other_dir/bar_link.txt, we want to upload the contents of ./dir/food/bar.txt at path ./other_dir/bar_link.txt in the remote storage.
         """
+        # links in these test cases point outside of the upload root, which requires an explicit opt-in
+        monkeypatch.setenv(ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, "1")
         prefix = "random_prefix/"
         with create_test_case() as test_case:
             upload_paths_list = get_upload_files_from_folder(
@@ -297,6 +303,51 @@ class TestAssetUtils:
             assert list(sorted(remote_paths)) == list(
                 sorted([prefix + p for p in test_case.expected_remote_paths_without_prefix])
             )
+
+    @pytest.mark.parametrize(
+        "create_test_case",
+        [
+            pytest.param(SymbolLinkTestCase.basic_file, id="basic_file"),
+            pytest.param(SymbolLinkTestCase.relative_folder, id="relative_folder"),
+        ],
+    )
+    def test_symlink_outside_upload_root_rejected(
+        self, create_test_case: Callable[[], SymbolLinkTestCase], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv(ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, raising=False)
+        with create_test_case() as test_case:
+            with pytest.raises(LocalPathContainmentError, match="outside of the upload directory"):
+                get_upload_files_from_folder(test_case.link_folder)
+
+    def test_symlink_inside_upload_root_allowed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, raising=False)
+        (tmp_path / "target.txt").write_text("content")
+        try:
+            os.symlink(tmp_path / "target.txt", tmp_path / "link.txt")
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not supported in this environment")
+        remote_paths = sorted(remote for _, remote in get_upload_files_from_folder(tmp_path))
+        assert remote_paths == ["link.txt", "target.txt"]
+
+    def test_project_amlignore_honored(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        src = project / "src"
+        src.mkdir(parents=True)
+        (src / "main.py").write_text("print('hi')")
+        (src / "secret.env").write_text("secret")
+        (project / ".amlignore").write_text("src/secret.env\n")
+
+        # the ignore file of the upload root alone doesn't exclude the file
+        assert len(get_upload_files_from_folder(src, ignore_file=get_ignore_file(src))) == 2
+
+        ignore_file = get_upload_ignore_file(src, project)
+        remote_paths = [remote for _, remote in get_upload_files_from_folder(src, ignore_file=ignore_file)]
+        assert remote_paths == ["main.py"]
+
+        # if the project ignore file excludes the upload root itself, it isn't applied
+        (project / ".amlignore").write_text("src/\n")
+        ignore_file = get_upload_ignore_file(src, project)
+        assert len(get_upload_files_from_folder(src, ignore_file=ignore_file)) == 2
 
     def test_directory_size_with_ignore_file(self, storage_test_directory: str, amlignore_file: AmlIgnoreFile) -> None:
         base_size = get_directory_size(storage_test_directory)

@@ -30,6 +30,8 @@ from azure.ai.ml._utils._asset_utils import (
     get_content_hash,
     get_ignore_file,
     get_object_hash,
+    get_upload_ignore_file,
+    merge_project_ignore_file,
 )
 from azure.ai.ml._utils._storage_utils import (
     AzureMLDatastorePathUri,
@@ -387,10 +389,11 @@ def _upload_to_datastore(
     ignore_file: Optional[IgnoreFile] = None,
     sas_uri: Optional[str] = None,
     blob_uri: Optional[str] = None,
+    project_path: Optional[Union[str, Path, os.PathLike]] = None,
 ) -> ArtifactStorageInfo:
     _validate_path(path, _type=artifact_type)
     if not ignore_file:
-        ignore_file = get_ignore_file(path)
+        ignore_file = merge_project_ignore_file(get_ignore_file(path), path, project_path)
     if not asset_hash:
         asset_hash = get_object_hash(path, ignore_file)
     artifact = upload_artifact(
@@ -528,6 +531,7 @@ def _check_and_upload_path(
             show_progress=show_progress,
             ignore_file=getattr(artifact, "_ignore_file", None),
             blob_uri=blob_uri,
+            project_path=artifact.base_path,
         )
         indicator_file = uploaded_artifact.indicator_file  # reference to storage contents
         if artifact._is_anonymous:
@@ -558,6 +562,8 @@ def _check_and_upload_env_build_context(
             artifact_type=ErrorTarget.ENVIRONMENT,
             datastore_name=environment.datastore,
             show_progress=show_progress,
+            ignore_file=getattr(environment, "_ignore_file", None),
+            project_path=environment.base_path,
         )
         if environment.build is not None:
             # TODO: Depending on decision trailing "/" needs to stay or not. EMS requires it to be present
@@ -595,7 +601,7 @@ def _get_snapshot_path_info(artifact) -> Optional[Tuple[Path, IgnoreFile, str]]:
     _validate_path(path, _type=ErrorTarget.CODE)
 
     # to align with _check_and_upload_path, we need to try getting the ignore file from the artifact first
-    ignore_file = getattr(artifact, "_ignore_file", get_ignore_file(path))
+    ignore_file = getattr(artifact, "_ignore_file", None) or get_upload_ignore_file(path, artifact.base_path)
     # Note that we haven't used getattr(artifact, "_upload_hash", get_content_hash(path, ignore_file)) here, which
     # is aligned with _check_and_upload_path. Current guess is that content_hash is what we used in blob, so we must
     # use it to retrieve the artifact.

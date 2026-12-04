@@ -1027,6 +1027,10 @@ def skip_sleep_in_lro_polling():
 
 
 def pytest_configure(config):
+    # Shared test configs reference sibling folders, so allow local paths outside of the spec file directory.
+    # This is also needed at collection time, as some tests load specs in parametrize. Tests for the path
+    # containment validation remove this opt-in explicitly.
+    os.environ["AZUREML_ALLOW_EXTERNAL_ARTIFACT_PATHS"] = "true"
     # register customized pytest markers
     for marker, description in [
         ("e2etest", "marks tests as end to end tests, which involve requests to the server"),
