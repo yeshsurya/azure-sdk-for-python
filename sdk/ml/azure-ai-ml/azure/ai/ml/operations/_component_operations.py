@@ -893,13 +893,17 @@ class ComponentOperations(_ScopeDependentOperations):
             resolver=resolver,
         )
 
-    def _resolve_inputs_for_pipeline_component_jobs(self, jobs: Dict[str, Any], base_path: str) -> None:
+    def _resolve_inputs_for_pipeline_component_jobs(
+        self, jobs: Dict[str, Any], base_path: str, *, spec_root: Optional[Union[str, PathLike]] = None
+    ) -> None:
         """Resolve inputs for jobs in a pipeline component.
 
         :param jobs: A dict of nodes in a pipeline component.
         :type jobs: Dict[str, Any]
         :param base_path: The base path used to resolve inputs. Usually it's the base path of the pipeline component.
         :type base_path: str
+        :keyword spec_root: The spec root captured when the pipeline component was loaded from a spec file.
+        :paramtype spec_root: Optional[Union[str, PathLike]]
         """
         from azure.ai.ml.entities._job.automl.automl_job import AutoMLJob
 
@@ -911,6 +915,7 @@ class ComponentOperations(_ScopeDependentOperations):
                     # parameter group input need to be flattened first
                     self._job_operations._flatten_group_inputs(node.inputs),
                     base_path,
+                    spec_root=spec_root,
                 )
             elif isinstance(job_instance, AutoMLJob):
                 self._job_operations._resolve_automl_job_inputs(job_instance)
@@ -1154,7 +1159,9 @@ class ComponentOperations(_ScopeDependentOperations):
 
         from azure.ai.ml.entities._job.automl.automl_job import AutoMLJob
 
-        self._resolve_inputs_for_pipeline_component_jobs(component.jobs, component._base_path)
+        self._resolve_inputs_for_pipeline_component_jobs(
+            component.jobs, component._base_path, spec_root=getattr(component, "_spec_root", None)
+        )
 
         # This is a preparation for concurrent resolution. Nodes will be resolved later layer by layer
         # from bottom to top, as hash calculation of a parent node will be impacted by resolution

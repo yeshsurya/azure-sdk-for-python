@@ -193,7 +193,6 @@ class TestDataOperations:
                 show_progress=True,
                 ignore_file=None,
                 blob_uri=None,
-                project_path=data.base_path,
             )
         mock_data_operations._operation.create_or_update.assert_called_once()
         assert "version='1'" in str(mock_data_operations._operation.create_or_update.call_args)
@@ -258,7 +257,6 @@ class TestDataOperations:
                 show_progress=True,
                 ignore_file=None,
                 blob_uri=None,
-                project_path=data.base_path,
             )
         mock_data_operations._operation.create_or_update.assert_called_once()
         assert "version='1'" in str(mock_data_operations._operation.create_or_update.call_args)
@@ -569,7 +567,6 @@ class TestDataOperations:
                 show_progress=True,
                 ignore_file=None,
                 blob_uri=None,
-                project_path=data.base_path,
             )
 
     @pytest.mark.skipif(

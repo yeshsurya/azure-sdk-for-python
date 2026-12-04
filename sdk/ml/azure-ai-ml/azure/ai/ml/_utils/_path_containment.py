@@ -159,10 +159,38 @@ def _raise_outside_root(field_name: str, resolved: Path, root: Path) -> None:
 def _check_in_root(value: str, base_path: Optional[Union[str, os.PathLike]], root: Path, field_name: str) -> None:
     path = Path(value)
     if not path.is_absolute():
-        path = Path(base_path if base_path is not None else root, path)
+        if base_path is None:
+            # the base path that will be used for the relative path is unknown here, so it is checked later against
+            # the root captured on the entity (see validate_resolved_path_in_spec_root)
+            return
+        path = Path(base_path, path)
     resolved = _resolve(path)
     if not _is_within(resolved, root):
         _raise_outside_root(field_name, resolved, root)
+
+
+def validate_resolved_path_in_spec_root(
+    path: Union[str, os.PathLike], spec_root: Optional[Union[str, os.PathLike]], field_name: str
+) -> None:
+    """Ensure a local path that is about to be read or uploaded resolves inside the spec root captured on an entity.
+
+    No-op when ``spec_root`` is None (the entity wasn't loaded from a spec file) or the opt-in environment variable
+    is set.
+
+    :param path: The local path, relative paths are resolved against the current working directory.
+    :type path: Union[str, os.PathLike]
+    :param spec_root: The spec root captured when the entity was loaded, see :func:`get_spec_root`.
+    :type spec_root: Optional[Union[str, os.PathLike]]
+    :param field_name: The name of the field, used in the error message.
+    :type field_name: str
+    :raises LocalPathContainmentError: If the resolved path is outside of ``spec_root``.
+    """
+    if spec_root is None or is_external_path_allowed():
+        return
+    resolved = _resolve(Path(path))
+    resolved_root = _resolve(Path(spec_root))
+    if not _is_within(resolved, resolved_root):
+        _raise_outside_root(field_name, resolved, resolved_root)
 
 
 def validate_local_path_in_spec_dir(

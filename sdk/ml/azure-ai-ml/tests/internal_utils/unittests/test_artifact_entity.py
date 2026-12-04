@@ -1,9 +1,10 @@
 import os
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from azure.ai.ml import load_component, load_data, load_job
+from azure.ai.ml import Input, load_component, load_data, load_job
 from azure.ai.ml.entities._load_functions import load_code
 from azure.ai.ml._utils._path_containment import ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, LocalPathContainmentError
 from azure.ai.ml.entities._assets import Code, Data
@@ -287,3 +288,185 @@ class TestAdditionalIncludesCopyBoundary:
         with pytest.raises(LocalPathContainmentError):
             with component._build_code():
                 pass
+
+
+_ENV = "azureml:AzureML-sklearn-1.0-ubuntu20.04-py38-cpu:1"
+
+
+@pytest.fixture
+def git_project(spec_project: Path) -> Path:
+    """``spec_project`` as a git repository with a nested ``a/b`` spec dir, an ``a/shared`` folder and an
+    ``a/b/lnk`` symlink to the outside folder."""
+    (spec_project / ".git").mkdir()
+    (spec_project / "a" / "b").mkdir(parents=True)
+    (spec_project / "a" / "shared").mkdir()
+    (spec_project / "a" / "shared" / "data.txt").write_text("data")
+    _symlink_or_skip(spec_project.parent / "outside", spec_project / "a" / "b" / "lnk")
+    return spec_project
+
+
+def _pipeline_with_top_level_input(path_value: str) -> str:
+    return (
+        f"type: pipeline\ninputs:\n  x:\n    type: uri_folder\n    path: {path_value}\n"
+        f"jobs:\n  a:\n    type: command\n    command: echo ${{{{inputs.i}}}}\n    environment: {_ENV}\n"
+        "    inputs:\n      i: ${{parent.inputs.x}}\n"
+    )
+
+
+@pytest.mark.unittest
+@pytest.mark.core_sdk_test
+class TestJobInputBasePath:
+    def test_pipeline_top_level_input_resolved_against_spec_dir(self, git_project: Path) -> None:
+        spec = git_project / "a" / "b" / "pipeline.yml"
+        spec.write_text(_pipeline_with_top_level_input("../shared"))
+        job = load_job(spec)
+        assert job._spec_root == git_project.resolve()
+        assert job.component._spec_root == git_project.resolve()
+
+        spec.write_text(_pipeline_with_top_level_input("./lnk"))
+        with pytest.raises(LocalPathContainmentError, match="inputs"):
+            load_job(spec)
+
+    @pytest.mark.parametrize("path_value,allowed", [("../shared", True), ("./lnk", False)])
+    def test_nested_pipeline_component_node_input(self, git_project: Path, path_value: str, allowed: bool) -> None:
+        (git_project / "a" / "b" / "pc.yml").write_text(
+            f"type: pipeline\nname: pc\njobs:\n  n:\n    type: command\n    command: echo ${{{{inputs.i}}}}\n"
+            f"    environment: {_ENV}\n    inputs:\n      i:\n        type: uri_folder\n        path: {path_value}\n"
+        )
+        spec = git_project / "pipeline.yml"
+        spec.write_text("type: pipeline\njobs:\n  p:\n    type: pipeline\n    component: ./a/b/pc.yml\n")
+        if allowed:
+            component = load_job(spec).jobs["p"].component
+            assert component._spec_root == git_project.resolve()
+        else:
+            with pytest.raises(LocalPathContainmentError, match="inputs"):
+                load_job(spec)
+
+    def test_python_constructed_job_has_no_spec_root(self, spec_project: Path) -> None:
+        from azure.ai.ml import command
+
+        job = command(command="echo hi", environment=_ENV, inputs={"x": Input(type="uri_folder", path="../outside")})
+        assert getattr(job, "_spec_root", None) is None
+
+    @pytest.mark.parametrize("path_value", ["./lnk", "{outside}"])
+    def test_submit_rejects_input_outside_captured_root(self, git_project: Path, path_value: str) -> None:
+        from azure.ai.ml.operations._job_operations import JobOperations
+
+        path_value = path_value.format(outside=(git_project.parent / "outside").resolve().as_posix())
+        entry = Input(type="uri_folder", path=path_value)
+        with patch("azure.ai.ml.operations._job_operations._upload_and_generate_remote_uri") as upload:
+            with pytest.raises(LocalPathContainmentError, match="inputs"):
+                JobOperations._resolve_job_input(
+                    MagicMock(), entry, str(git_project / "a" / "b"), spec_root=git_project.resolve()
+                )
+            upload.assert_not_called()
+
+    def test_submit_uploads_input_inside_captured_root(
+        self, git_project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from azure.ai.ml.operations._job_operations import JobOperations
+
+        with patch(
+            "azure.ai.ml.operations._job_operations._upload_and_generate_remote_uri", return_value="azureml://x"
+        ) as upload:
+            JobOperations._resolve_job_input(
+                MagicMock(),
+                Input(type="uri_folder", path="../shared"),
+                str(git_project / "a" / "b"),
+                spec_root=git_project.resolve(),
+            )
+            # entities not loaded from a spec file, or the opt-in, skip the check
+            JobOperations._resolve_job_input(
+                MagicMock(), Input(type="uri_folder", path="./lnk"), str(git_project / "a" / "b")
+            )
+            monkeypatch.setenv(ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, "true")
+            JobOperations._resolve_job_input(
+                MagicMock(),
+                Input(type="uri_folder", path="./lnk"),
+                str(git_project / "a" / "b"),
+                spec_root=git_project.resolve(),
+            )
+        assert upload.call_count == 3
+
+
+@pytest.mark.unittest
+@pytest.mark.core_sdk_test
+class TestYamlFileReferenceContainment:
+    @pytest.mark.parametrize("env_ref", ["file:../outside/env.yml", "file:{outside}/env.yml"])
+    def test_file_prefixed_yaml_outside_root_rejected(self, spec_project: Path, env_ref: str) -> None:
+        outside = spec_project.parent / "outside"
+        (outside / "env.yml").write_text("image: mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu20.04\n")
+        env_ref = env_ref.format(outside=outside.resolve().as_posix())
+        spec = spec_project / "job.yml"
+        spec.write_text(f"type: command\ncommand: echo hi\nenvironment: {env_ref}\n")
+        with pytest.raises(LocalPathContainmentError, match="'file'"):
+            load_job(spec)
+
+    def test_file_prefixed_yaml_inside_root_allowed(self, spec_project: Path) -> None:
+        (spec_project / "env.yml").write_text("image: mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu20.04\n")
+        spec = spec_project / "job.yml"
+        spec.write_text("type: command\ncommand: echo hi\nenvironment: file:./env.yml\n")
+        assert load_job(spec).environment.image == "mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu20.04"
+
+
+def _write_internal_component(project: Path, environment: str) -> Path:
+    spec = project / "component.yml"
+    spec.write_text(
+        "$schema: https://componentsdk.azureedge.net/jsonschema/CommandComponent.json\n"
+        "name: c\nversion: 0.0.1\ntype: CommandComponent\ninputs: {}\noutputs: {}\ncommand: echo hi\n"
+        f"environment:\n{environment}"
+    )
+    return spec
+
+
+@pytest.mark.unittest
+@pytest.mark.core_sdk_test
+@pytest.mark.usefixtures("enable_internal_components")
+class TestInternalEnvironmentContainment:
+    @pytest.mark.parametrize(
+        "environment",
+        [
+            "  conda:\n    pip_requirements_file: ../outside/secret.txt\n",
+            "  conda:\n    conda_dependencies_file: {outside}/secret.txt\n",
+            "  docker:\n    build:\n      dockerfile: file:../outside/secret.txt\n",
+        ],
+    )
+    def test_dependency_file_outside_root_rejected(self, spec_project: Path, environment: str) -> None:
+        environment = environment.format(outside=(spec_project.parent / "outside").resolve().as_posix())
+        with pytest.raises(LocalPathContainmentError, match="environment"):
+            load_component(_write_internal_component(spec_project, environment))
+
+    def test_dependency_file_in_repo_allowed(self, spec_project: Path) -> None:
+        (spec_project.parent / ".git").mkdir()
+        (spec_project.parent / "outside" / "requirements.txt").write_text("numpy\n")
+        component = load_component(
+            _write_internal_component(
+                spec_project, "  conda:\n    pip_requirements_file: ../outside/requirements.txt\n"
+            )
+        )
+        with component._build_code():
+            pass
+        assert component.environment.conda["conda_dependencies"]["dependencies"][1] == {"pip": ["numpy"]}
+
+    def test_inline_dockerfile_unaffected(self, spec_project: Path) -> None:
+        load_component(
+            _write_internal_component(spec_project, "  docker:\n    build:\n      dockerfile: FROM ubuntu\n")
+        )
+
+    def test_resolve_confined_to_allowed_root(self, spec_project: Path) -> None:
+        from azure.ai.ml._internal.entities.environment import InternalEnvironment
+
+        environment = InternalEnvironment(conda={"pip_requirements_file": "../outside/secret.txt"})
+        with pytest.raises(LocalPathContainmentError):
+            environment.resolve(spec_project, allowed_root=spec_project)
+        # python-constructed environments keep the previous behavior
+        InternalEnvironment(conda={"pip_requirements_file": "../outside/secret.txt"}).resolve(spec_project)
+
+
+@pytest.mark.unittest
+@pytest.mark.core_sdk_test
+class TestUploadIgnoreFile:
+    def test_spec_dir_amlignore_not_applied_to_subfolder(self, spec_project: Path) -> None:
+        (spec_project / ".amlignore").write_text("src/main.py\n")
+        code = load_code(_write_code_spec(spec_project, "./src"))
+        assert not code._ignore_file.is_file_excluded(spec_project / "src" / "main.py")

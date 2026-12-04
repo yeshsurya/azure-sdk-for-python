@@ -6,6 +6,11 @@ from os import PathLike
 from pathlib import Path
 from typing import Dict, Optional, Union
 
+from ..._utils._path_containment import (
+    get_spec_root,
+    validate_local_path_in_spec_dir,
+    validate_resolved_path_in_spec_root,
+)
 from ..._utils.utils import load_yaml
 from ...constants._common import FILE_PREFIX, DefaultOpenEncoding
 from ...entities._validation import MutableValidationResult, ValidationResultBuilder
@@ -37,6 +42,8 @@ class InternalEnvironment:
         self.version = version
         self.python = python
         self._docker_file_resolved = False
+        # set if the environment is loaded from a spec file, dependency files are only read from inside of it
+        self._spec_root = get_spec_root()
 
     @staticmethod
     def _parse_file_path(value: str) -> str:
@@ -114,16 +121,53 @@ class InternalEnvironment:
         validation_result.merge_with(self._validate_docker_section(base_path, skip_path_validation))
         return validation_result
 
-    def _resolve_conda_section(self, base_path: Union[str, PathLike]) -> None:
+    def _get_dependency_file_paths(self) -> Dict[str, str]:
+        """Get the local dependency files that are read and inlined into the environment on resolution.
+
+        :return: A dict of field name to file path relative to the code path.
+        :rtype: Dict[str, str]
+        """
+        file_paths = {}
+        if self.conda:
+            for key in (self.CONDA_DEPENDENCIES_FILE, self.PIP_REQUIREMENTS_FILE):
+                if isinstance(self.conda.get(key), str):
+                    file_paths[f"conda.{key}"] = self.conda[key]
+        if self.docker and isinstance(self.docker.get(self.BUILD), dict):
+            dockerfile = self.docker[self.BUILD].get(self.DOCKERFILE)
+            # dockerfile without the file prefix is the dockerfile content
+            if isinstance(dockerfile, str) and dockerfile.startswith(FILE_PREFIX):
+                file_paths[f"docker.{self.BUILD}.{self.DOCKERFILE}"] = self._parse_file_path(dockerfile)
+        return file_paths
+
+    def _validate_paths_in_spec_root(self, base_path: Union[str, PathLike]) -> None:
+        """Ensure dependency files resolve inside the spec root while loading the environment from a spec file.
+
+        :param base_path: The code path that dependency files are relative to.
+        :type base_path: Union[str, PathLike]
+        """
+        for field_name, file_path in self._get_dependency_file_paths().items():
+            validate_local_path_in_spec_dir(file_path, base_path, f"environment.{field_name}", allow_remote=False)
+
+    def _resolve_conda_section(
+        self, base_path: Union[str, PathLike], allowed_root: Optional[Union[str, PathLike]]
+    ) -> None:
         if not self.conda:
             return
         if self.conda.get(self.CONDA_DEPENDENCIES_FILE):
-            conda_dependencies_file = self.conda.pop(self.CONDA_DEPENDENCIES_FILE)
-            self.conda[self.CONDA_DEPENDENCIES] = load_yaml(Path(base_path) / conda_dependencies_file)
+            conda_dependencies_file = Path(base_path) / self.conda[self.CONDA_DEPENDENCIES_FILE]
+            validate_resolved_path_in_spec_root(
+                conda_dependencies_file, allowed_root, f"environment.conda.{self.CONDA_DEPENDENCIES_FILE}"
+            )
+            self.conda.pop(self.CONDA_DEPENDENCIES_FILE)
+            self.conda[self.CONDA_DEPENDENCIES] = load_yaml(conda_dependencies_file)
             return
         if self.conda.get(self.PIP_REQUIREMENTS_FILE):
-            pip_requirements_file = self.conda.pop(self.PIP_REQUIREMENTS_FILE)
-            with open(Path(base_path) / pip_requirements_file, encoding=DefaultOpenEncoding.READ) as f:
+            pip_requirements_file = Path(base_path) / self.conda[self.PIP_REQUIREMENTS_FILE]
+            validate_resolved_path_in_spec_root(
+                pip_requirements_file, allowed_root, f"environment.conda.{self.PIP_REQUIREMENTS_FILE}"
+            )
+            self.conda.pop(self.PIP_REQUIREMENTS_FILE)
+            with open(pip_requirements_file, encoding=DefaultOpenEncoding.READ) as f:
                 pip_requirements = f.read().splitlines()
                 self.conda = {
                     self.CONDA_DEPENDENCIES: {
@@ -138,7 +182,9 @@ class InternalEnvironment:
                 }
             return
 
-    def _resolve_docker_section(self, base_path: Union[str, PathLike]) -> None:
+    def _resolve_docker_section(
+        self, base_path: Union[str, PathLike], allowed_root: Optional[Union[str, PathLike]]
+    ) -> None:
         if not self.docker:
             return
         if not self.docker.get(self.BUILD) or not self.docker[self.BUILD].get(self.DOCKERFILE):
@@ -146,12 +192,25 @@ class InternalEnvironment:
         dockerfile_file = self.docker[self.BUILD][self.DOCKERFILE]
         if not dockerfile_file.startswith(FILE_PREFIX):
             return
-        dockerfile_file = self._parse_file_path(dockerfile_file)
-        with open(Path(base_path) / dockerfile_file, "r", encoding=DefaultOpenEncoding.READ) as f:
+        dockerfile_path = Path(base_path) / self._parse_file_path(dockerfile_file)
+        validate_resolved_path_in_spec_root(
+            dockerfile_path, allowed_root, f"environment.docker.{self.BUILD}.{self.DOCKERFILE}"
+        )
+        with open(dockerfile_path, "r", encoding=DefaultOpenEncoding.READ) as f:
             self.docker[self.BUILD][self.DOCKERFILE] = f.read()
             self._docker_file_resolved = True
         return
 
-    def resolve(self, base_path: Union[str, PathLike]) -> None:
-        self._resolve_conda_section(base_path)
-        self._resolve_docker_section(base_path)
+    def resolve(self, base_path: Union[str, PathLike], allowed_root: Optional[Union[str, PathLike]] = None) -> None:
+        """Read local dependency files and inline them into the environment.
+
+        :param base_path: The code path that dependency files are relative to.
+        :type base_path: Union[str, PathLike]
+        :param allowed_root: Dependency files must resolve inside this directory. Defaults to the spec root if the
+            environment is loaded from a spec file, otherwise dependency files are not checked.
+        :type allowed_root: Optional[Union[str, PathLike]]
+        """
+        if allowed_root is None:
+            allowed_root = self._spec_root
+        self._resolve_conda_section(base_path, allowed_root)
+        self._resolve_docker_section(base_path, allowed_root)
