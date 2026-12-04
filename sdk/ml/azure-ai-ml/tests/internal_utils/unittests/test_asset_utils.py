@@ -349,6 +349,32 @@ class TestAssetUtils:
         ignore_file = get_upload_ignore_file(src, project)
         assert len(get_upload_files_from_folder(src, ignore_file=ignore_file)) == 2
 
+    def test_amlignore_prunes_excluded_symlinked_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(ALLOW_EXTERNAL_ARTIFACT_PATHS_ENV_VAR, raising=False)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("secret")
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "main.py").write_text("print('hi')")
+        try:
+            os.symlink(outside, src / "data", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not supported in this environment")
+
+        (src / ".amlignore").write_text("data/\n")
+        remote_paths = sorted(r for _, r in get_upload_files_from_folder(src, ignore_file=get_ignore_file(src)))
+        assert remote_paths == [".amlignore", "main.py"]
+
+        # a negation pattern may re-include files below the dir, so it must not be pruned
+        (src / ".amlignore").write_text("data/\n!data/secret.txt\n")
+        with pytest.raises(LocalPathContainmentError):
+            get_upload_files_from_folder(src, ignore_file=get_ignore_file(src))
+
+        (src / ".amlignore").write_text("")
+        with pytest.raises(LocalPathContainmentError):
+            get_upload_files_from_folder(src, ignore_file=get_ignore_file(src))
+
     def test_directory_size_with_ignore_file(self, storage_test_directory: str, amlignore_file: AmlIgnoreFile) -> None:
         base_size = get_directory_size(storage_test_directory)
         with_ignore_size = get_directory_size(storage_test_directory, ignore_file=amlignore_file)

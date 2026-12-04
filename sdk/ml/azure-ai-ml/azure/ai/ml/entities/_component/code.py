@@ -94,6 +94,11 @@ class ComponentIgnoreFile(IgnoreFile):
         res: bool = super(ComponentIgnoreFile, self).is_file_excluded(file_path)
         return res
 
+    def _is_dir_wholly_excluded(self, dir_path: Union[str, Path]) -> bool:
+        if any(ignore_file._is_dir_wholly_excluded(dir_path) for ignore_file in self._extra_ignore_list):
+            return True
+        return super(ComponentIgnoreFile, self)._is_dir_wholly_excluded(dir_path)
+
     def merge(self, other_path: Path) -> "ComponentIgnoreFile":
         """Merge the ignore list from another ComponentIgnoreFile object.
 

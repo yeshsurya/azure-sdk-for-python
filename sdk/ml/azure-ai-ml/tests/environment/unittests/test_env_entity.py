@@ -188,7 +188,7 @@ class TestEnvironmentEntity:
 
         with pytest.raises(LocalPathContainmentError, match="'conda_file'"):
             load_environment(spec)
-        with pytest.raises(LocalPathContainmentError, match="outside of the spec file directory"):
+        with pytest.raises(LocalPathContainmentError, match="outside of the spec root directory"):
             load_environment(spec, params_override=[{"conda_file": "./conda.yml"}, {"build.path": ".."}])
 
         assert load_environment(spec, params_override=[{"conda_file": "./conda.yml"}]).conda_file == {

@@ -107,6 +107,8 @@ class LocalPathField(fields.Str):
         self._allow_dir = allow_dir
         self._allow_file = allow_file
         self._pattern = kwargs.get("pattern", None)
+        # paths that are not read from the local disk (e.g. path on compute) skip the spec root containment check
+        self._check_containment = kwargs.get("check_containment", True)
         super().__init__()
 
     def _jsonschema_type_mapping(self):
@@ -158,7 +160,10 @@ class LocalPathField(fields.Str):
         if value is None:
             return
         self._resolve_path(value)
-        validate_local_path_in_spec_dir(value, self.context[BASE_PATH_CONTEXT_KEY], self.name or "path")
+        if self._check_containment:
+            validate_local_path_in_spec_dir(
+                value, self.context[BASE_PATH_CONTEXT_KEY], self.name or "path", allow_remote=False
+            )
 
     def _serialize(self, value, attr, obj, **kwargs) -> typing.Optional[str]:
         # do not block serializing None even if required or not allow_none.
@@ -376,6 +381,9 @@ class FileRefField(Field):
             if not path.is_absolute():
                 path = base_path / path
                 path.resolve()
+            if path.is_file():
+                # referenced (e.g. component) files must stay within the spec root like other local paths
+                validate_local_path_in_spec_dir(value, base_path, attr or "file", allow_remote=False)
             data = load_file(path)
             return data
         raise ValidationError(f"Not supporting non file for {attr}")

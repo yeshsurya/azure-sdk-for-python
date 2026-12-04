@@ -1027,7 +1027,8 @@ def skip_sleep_in_lro_polling():
 
 
 def pytest_configure(config):
-    # Shared test configs reference sibling folders, so allow local paths outside of the spec file directory.
+    # Shared test configs reference paths outside of the repository (e.g. job inputs like ../../../data that are
+    # never uploaded in unit tests), so allow local paths outside of the spec root.
     # This is also needed at collection time, as some tests load specs in parametrize. Tests for the path
     # containment validation remove this opt-in explicitly.
     os.environ["AZUREML_ALLOW_EXTERNAL_ARTIFACT_PATHS"] = "true"
